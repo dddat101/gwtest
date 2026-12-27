@@ -1,0 +1,57 @@
+# Copy this template to config/profiles/dut.local.yaml (git-ignored)
+# and fill in your gateway DUT credentials and lab targets.
+mode: "live"
+
+connection:
+  base_url: "https://192.168.1.1"
+  netns: "ns-pc"                # Linux network namespace for DUT access (set "" or use --no-netns for host)
+  api_prefix: "/api/v1"
+  username: "admin"
+  password: "change-me"
+  verify_tls: false
+  timeout_s: 10.0
+  poll_interval_s: 0.5
+  poll_timeout_s: 30.0
+  token_header: "Access-Token"
+
+targets:
+  ipv4_reachable: "10.10.0.1"
+  ipv4_unreachable: "198.51.100.254"
+  hostname_resolvable: "example.test"
+  hostname_unresolvable: "nonexistent.gwtest.invalid"
+  ipv6_reachable: "2001:db8:10::1"
+  ipv6_linklocal: ""
+  ipv6_src_addr: "2001:db8:10::1000"
+  ipv6_src_iface: "br0"
+  ipv6_unassignable: "2001:db8::9999"
+
+debug:
+  enabled: true
+  transport: "ssh"              # ssh | serial | external
+  host: "192.168.1.1"
+  port: 22
+  user: "root"
+  password: ""                  # Passed via SSHPASS env var, never on CLI argv
+  key_path: ""
+  netns: ""                     # Inherits connection.netns (default ns-pc) if left empty
+  interface: ""                 # Optional outbound interface
+  serial_dev: "/dev/ttyUSB0"
+  serial_baud: 115200
+  serial_user: "admin"
+  serial_pass: ""
+  external_collector: ""        # Optional path to external collector script
+  output_dir: "artifacts/debug"
+  trace_buffer_size: 20
+  timeout_s: 15.0
+  ping_result_file: ""          # Optional DUT-side ping output path for failure triage
+
+pcap:
+  mode: "off"                   # off | all | marked | failed
+  output_dir: "artifacts/captures"
+  netns: ""                     # Inherits connection.netns (default ns-pc) if empty
+  interface: ""                 # Default: eth0 (with netns), lo (mock), any (host)
+  bpf_filter: null              # null = auto-derived host/port filter; "" = unfiltered
+  snaplen: 0                    # 0 = full packet (never truncate HTTP JSON)
+  inject_tls_keys: true         # Embed per-test TLS keylog into .pcapng for Wireshark
+  keep_raw_artifacts: false
+  extra_points: []              # Optional secondary points, e.g. [{name: wan, netns: ns-wan, interface: eth0}]

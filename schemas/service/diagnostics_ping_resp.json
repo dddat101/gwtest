@@ -1,0 +1,36 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "ServiceDiagnosticsPingResponse",
+  "type": "object",
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": ["Requested", "Complete", "Error"]
+    },
+    "IpAddressUsed": {
+      "type": "string"
+    },
+    "ipAddressUsed": {
+      "type": "string"
+    },
+    "successCount": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "failureCount": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "msg": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": ["status", "successCount", "failureCount"],
+  "anyOf": [
+    { "required": ["IpAddressUsed"] },
+    { "required": ["ipAddressUsed"] }
+  ]
+}

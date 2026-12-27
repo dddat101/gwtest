@@ -1,0 +1,24 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "ServiceDiagnosticsPingRequest",
+  "type": "object",
+  "properties": {
+    "target": {
+      "type": "string"
+    },
+    "size": {
+      "type": "integer"
+    },
+    "count": {
+      "type": "integer"
+    },
+    "interval": {
+      "type": "integer"
+    },
+    "ipVersion": {
+      "type": "string",
+      "enum": ["ipv4", "ipv6"]
+    }
+  },
+  "required": ["target"]
+}

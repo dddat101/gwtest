@@ -1,0 +1,32 @@
+api_prefix: "/api/v1"
+
+endpoints:
+  gateway.login_auth:
+    method: "GET"
+    path: "/gateway/users/login/auth"
+    auth_required: false
+    resp_schema: "gateway/login_auth_resp.json"
+
+  gateway.login:
+    method: "POST"
+    path: "/gateway/users/login"
+    auth_required: false
+    req_schema: "gateway/login_req.json"
+    resp_schema: "gateway/login_resp.json"
+
+  gateway.logout:
+    method: "POST"
+    path: "/gateway/users/logout"
+    auth_required: true
+
+  service.diagnostics_ping:
+    method: "POST"
+    path: "/service/diagnostics/ping"
+    auth_required: true
+    req_schema: "service/diagnostics_ping_req.json"
+    resp_schema: "service/diagnostics_ping_resp.json"
+
+  service.diagnostics_ping_stop:
+    method: "POST"
+    path: "/service/diagnostics/ping/stop"
+    auth_required: true

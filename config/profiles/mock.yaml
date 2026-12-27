@@ -1,0 +1,38 @@
+mode: "mock"
+
+connection:
+  base_url: ""
+  api_prefix: "/api/v1"
+  username: "admin"
+  password: "admin123"
+  verify_tls: false
+  timeout_s: 10.0
+  poll_interval_s: 0.03
+  poll_timeout_s: 10.0
+  token_header: "Access-Token"
+
+targets:
+  ipv4_reachable: "10.10.0.1"
+  ipv4_unreachable: "10.10.0.254"
+  hostname_resolvable: "gwtest.test"
+  hostname_unresolvable: "nonexistent.gwtest.invalid"
+  ipv6_reachable: "2001:db8:10::1"
+  ipv6_linklocal: "fe80::1"
+  ipv6_src_addr: "2001:db8:10::1000"
+  ipv6_src_iface: "br0"
+  ipv6_unassignable: "2001:db8::9999"
+
+debug:
+  enabled: false
+  transport: "ssh"
+  output_dir: "artifacts/debug"
+  trace_buffer_size: 20
+  timeout_s: 15.0
+
+pcap:
+  mode: "off"
+  output_dir: "artifacts/captures"
+  snaplen: 0
+  inject_tls_keys: true
+  keep_raw_artifacts: false
+  extra_points: []
