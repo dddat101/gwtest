@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
 from jsonschema import Draft7Validator
 
@@ -46,12 +46,17 @@ class SchemaValidator:
     def validate(
         self,
         schema_rel_path: str,
-        instance: Mapping[str, object],
+        instance: Optional[Mapping[str, object]],
         *,
         required_extra: Sequence[str] = (),
     ) -> None:
         """Validate a mapping against the given JSON Schema file."""
         validator = self._get_validator(schema_rel_path)
+        if instance is None or not isinstance(instance, Mapping):
+            raise ApiSchemaError(
+                f"Schema validation failed ({schema_rel_path}): "
+                f"expected JSON object, got {type(instance).__name__}"
+            )
         payload = dict(instance)
         errors = sorted(validator.iter_errors(payload), key=lambda err: list(err.path))
         formatted: list[str] = []
@@ -66,6 +71,6 @@ class SchemaValidator:
                 f"Schema validation failed ({schema_rel_path}): " + "; ".join(formatted)
             )
 
-    def validate_error_envelope(self, instance: Mapping[str, object]) -> None:
+    def validate_error_envelope(self, instance: Optional[Mapping[str, object]]) -> None:
         """Validate a standard REST error JSON envelope."""
         self.validate("common/error.json", instance)

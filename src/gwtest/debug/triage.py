@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import shlex
+
 
 def build_ping_triage_command(ping_result_file: str = "") -> str:
     """Return read-only shell command capturing ping processes, optional result file, and routes."""
@@ -10,10 +12,12 @@ def build_ping_triage_command(ping_result_file: str = "") -> str:
         "ps | grep '[p]ing' || echo '<none>'",
     ]
     if ping_result_file:
+        quoted_header = shlex.quote(f"=== PING RESULT FILE ({ping_result_file}) ===")
+        quoted_path = shlex.quote(ping_result_file)
         parts.extend(
             [
-                f"echo '=== PING RESULT FILE ({ping_result_file}) ==='",
-                f"if [ -f '{ping_result_file}' ]; then cat '{ping_result_file}'; else echo '<absent>'; fi",
+                f"echo {quoted_header}",
+                f"if [ -f {quoted_path} ]; then cat {quoted_path}; else echo '<absent>'; fi",
             ]
         )
     parts.extend(

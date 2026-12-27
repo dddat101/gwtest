@@ -162,7 +162,10 @@ class SubprocessTcpdumpRunner:
         snaplen: int,
         startup_wait_s: float,
     ) -> RunningCapture:
-        if shutil.which(self._tcpdump_bin) is None:
+        search_path = os.environ.get("PATH", "")
+        if os.name == "posix":
+            search_path = f"{search_path}{os.pathsep}/usr/sbin{os.pathsep}/sbin"
+        if shutil.which(self._tcpdump_bin, path=search_path) is None:
             raise CaptureError(
                 f"Capture binary '{self._tcpdump_bin}' not found in PATH; install tcpdump or disable --pcap"
             )

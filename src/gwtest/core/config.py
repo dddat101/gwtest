@@ -43,12 +43,36 @@ def _optional_str(value: object) -> Optional[str]:
     return text if text else None
 
 
+def _parse_float(value: object, field_name: str, *, positive: bool = True) -> float:
+    if isinstance(value, bool):
+        raise ConfigError(f"Invalid numeric value for '{field_name}': {value!r}")
+    try:
+        parsed = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"Invalid numeric value for '{field_name}': {value!r}") from exc
+    if positive and parsed <= 0:
+        raise ConfigError(f"Configuration '{field_name}' must be positive, got {parsed}")
+    return parsed
+
+
+def _parse_int(value: object, field_name: str, *, positive: bool = True) -> int:
+    if isinstance(value, bool):
+        raise ConfigError(f"Invalid integer value for '{field_name}': {value!r}")
+    try:
+        parsed = int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"Invalid integer value for '{field_name}': {value!r}") from exc
+    if positive and parsed <= 0:
+        raise ConfigError(f"Configuration '{field_name}' must be positive, got {parsed}")
+    return parsed
+
+
 @dataclass(frozen=True)
 class ConnectionConfig:
     """Immutable HTTP/HTTPS connection and authentication configuration."""
 
     base_url: str = ""
-    api_prefix: str = "/api/v1"
+    api_prefix: Optional[str] = None
     username: str = "admin"
     password: str = "admin123"
     verify_tls: bool = False
@@ -74,10 +98,6 @@ class PingTargetsConfig:
     hostname_resolvable: Optional[str] = None
     hostname_unresolvable: str = "nonexistent.gwtest.invalid"
     ipv6_reachable: Optional[str] = None
-    ipv6_linklocal: Optional[str] = None
-    ipv6_src_addr: Optional[str] = None
-    ipv6_src_iface: str = "br0"
-    ipv6_unassignable: str = "2001:db8::9999"
 
 
 @dataclass(frozen=True)
@@ -88,7 +108,7 @@ class DebugConfig:
     transport: str = "ssh"
     host: Optional[str] = None
     port: int = 22
-    user: str = "admin"
+    user: str = "root"
     password: Optional[str] = None
     key_path: Optional[str] = None
     netns: Optional[str] = None
@@ -275,18 +295,25 @@ def load_runtime_config(
 
     connection = ConnectionConfig(
         base_url=base_url,
-        api_prefix=str(_pick("api_prefix", "GWTEST_API_PREFIX", conn_raw, "api_prefix", "/api/v1")),
+        api_prefix=_optional_str(_pick("api_prefix", "GWTEST_API_PREFIX", conn_raw, "api_prefix")),
         username=str(_pick("dut_user", "GWTEST_USERNAME", conn_raw, "username", "admin")),
         password=str(_pick("dut_pass", "GWTEST_PASSWORD", conn_raw, "password", "admin123")),
         verify_tls=_parse_bool(_pick("dut_verify_tls", "GWTEST_VERIFY_TLS", conn_raw, "verify_tls", False)),
-        timeout_s=float(_pick("api_timeout", "GWTEST_TIMEOUT_S", conn_raw, "timeout_s", 10.0)),
-        poll_interval_s=float(
-            _pick("api_poll_interval", "GWTEST_POLL_INTERVAL_S", conn_raw, "poll_interval_s", default_poll_interval)
+        timeout_s=_parse_float(
+            _pick("api_timeout", "GWTEST_TIMEOUT_S", conn_raw, "timeout_s", 10.0),
+            "connection.timeout_s",
         ),
-        poll_timeout_s=float(
-            _pick("api_poll_timeout", "GWTEST_POLL_TIMEOUT_S", conn_raw, "poll_timeout_s", default_poll_timeout)
+        poll_interval_s=_parse_float(
+            _pick("api_poll_interval", "GWTEST_POLL_INTERVAL_S", conn_raw, "poll_interval_s", default_poll_interval),
+            "connection.poll_interval_s",
         ),
-        token_header=str(_pick("token_header", "GWTEST_TOKEN_HEADER", conn_raw, "token_header", DEFAULT_TOKEN_HEADER)),
+        poll_timeout_s=_parse_float(
+            _pick("api_poll_timeout", "GWTEST_POLL_TIMEOUT_S", conn_raw, "poll_timeout_s", default_poll_timeout),
+            "connection.poll_timeout_s",
+        ),
+        token_header=str(
+            _pick("token_header", "GWTEST_TOKEN_HEADER", conn_raw, "token_header", DEFAULT_TOKEN_HEADER)
+        ),
         netns=resolved_netns,
     )
 
@@ -318,30 +345,14 @@ def load_runtime_config(
         ipv6_reachable=_optional_str(
             _pick("ping_ipv6_target", "GWTEST_PING_IPV6_TARGET", targets_raw, "ipv6_reachable")
         ),
-        ipv6_linklocal=_optional_str(
-            _pick("ping_ipv6_linklocal", "GWTEST_PING_IPV6_LINKLOCAL", targets_raw, "ipv6_linklocal")
-        ),
-        ipv6_src_addr=_optional_str(
-            _pick("ping_ipv6_src_addr", "GWTEST_PING_IPV6_SRC_ADDR", targets_raw, "ipv6_src_addr")
-        ),
-        ipv6_src_iface=str(
-            _pick("ping_ipv6_src_iface", "GWTEST_PING_IPV6_SRC_IFACE", targets_raw, "ipv6_src_iface", "br0")
-        ),
-        ipv6_unassignable=str(
-            _pick(
-                "ping_ipv6_unassignable",
-                "GWTEST_PING_IPV6_UNASSIGNABLE",
-                targets_raw,
-                "ipv6_unassignable",
-                "2001:db8::9999",
-            )
-        ),
     )
 
     ext_collector_val = _optional_str(
         _pick("debug_collector", "GWTEST_DEBUG_COLLECTOR", debug_raw, "external_collector")
     )
-    out_dir_raw = str(_pick("debug_output_dir", "GWTEST_DEBUG_OUTPUT_DIR", debug_raw, "output_dir", "artifacts/debug"))
+    out_dir_raw = str(
+        _pick("debug_output_dir", "GWTEST_DEBUG_OUTPUT_DIR", debug_raw, "output_dir", "artifacts/debug")
+    )
     out_dir_path = Path(out_dir_raw)
     if not out_dir_path.is_absolute():
         out_dir_path = root / out_dir_path
@@ -361,26 +372,40 @@ def load_runtime_config(
         )
     )
 
+    if _parse_bool(cli.get("no_dut_debug"), False):
+        debug_enabled = False
+    else:
+        debug_enabled = _parse_bool(
+            _pick("dut_debug", "GWTEST_DEBUG_ENABLED", debug_raw, "enabled", False)
+        )
+
     debug = DebugConfig(
-        enabled=_parse_bool(_pick("dut_debug", "GWTEST_DEBUG_ENABLED", debug_raw, "enabled", False)),
+        enabled=debug_enabled,
         transport=debug_transport,
         host=_optional_str(_pick("dut_ssh_host", "GWTEST_DEBUG_HOST", debug_raw, "host")),
-        port=int(_pick("dut_ssh_port", "GWTEST_DEBUG_PORT", debug_raw, "port", 22)),
+        port=_parse_int(_pick("dut_ssh_port", "GWTEST_DEBUG_PORT", debug_raw, "port", 22), "debug.port"),
         user=str(_pick("dut_ssh_user", "GWTEST_DEBUG_USER", debug_raw, "user", "root")),
         password=_optional_str(_pick("dut_ssh_pass", "GWTEST_DEBUG_PASS", debug_raw, "password")),
         key_path=_optional_str(_pick("dut_ssh_key", "GWTEST_DEBUG_KEY", debug_raw, "key_path")),
         netns=debug_netns,
         interface=_optional_str(_pick("dut_iface", "GWTEST_DEBUG_IFACE", debug_raw, "interface")),
         serial_dev=str(_pick("dut_serial_dev", "GWTEST_SERIAL_DEV", debug_raw, "serial_dev", "/dev/ttyUSB0")),
-        serial_baud=int(_pick("dut_serial_baud", "GWTEST_SERIAL_BAUD", debug_raw, "serial_baud", 115200)),
+        serial_baud=_parse_int(
+            _pick("dut_serial_baud", "GWTEST_SERIAL_BAUD", debug_raw, "serial_baud", 115200),
+            "debug.serial_baud",
+        ),
         serial_user=str(_pick("dut_serial_user", "GWTEST_SERIAL_USER", debug_raw, "serial_user", "admin")),
         serial_pass=_optional_str(_pick("dut_serial_pass", "GWTEST_SERIAL_PASS", debug_raw, "serial_pass")),
         external_collector=Path(ext_collector_val) if ext_collector_val else None,
         output_dir=out_dir_path,
-        trace_buffer_size=int(
-            _pick("trace_buffer_size", "GWTEST_TRACE_BUFFER_SIZE", debug_raw, "trace_buffer_size", 20)
+        trace_buffer_size=_parse_int(
+            _pick("trace_buffer_size", "GWTEST_TRACE_BUFFER_SIZE", debug_raw, "trace_buffer_size", 20),
+            "debug.trace_buffer_size",
         ),
-        timeout_s=float(_pick("debug_timeout", "GWTEST_DEBUG_TIMEOUT_S", debug_raw, "timeout_s", 15.0)),
+        timeout_s=_parse_float(
+            _pick("debug_timeout", "GWTEST_DEBUG_TIMEOUT_S", debug_raw, "timeout_s", 15.0),
+            "debug.timeout_s",
+        ),
         ping_result_file=str(
             _pick("ping_result_file", "GWTEST_PING_RESULT_FILE", debug_raw, "ping_result_file", "")
         ),
@@ -472,11 +497,17 @@ def load_runtime_config(
         extra_points=tuple(parsed_extra_points),
     )
 
-    resolved_endpoints = endpoints_file or (
-        Path(str(cli["endpoints_file"]))
-        if cli.get("endpoints_file")
-        else root / "config" / "endpoints.yaml"
-    )
+    if endpoints_file is not None:
+        resolved_endpoints = endpoints_file
+    elif cli.get("endpoints_file") is not None:
+        ep_candidate = Path(str(cli["endpoints_file"]))
+        resolved_endpoints = (
+            ep_candidate
+            if ep_candidate.is_absolute() or ep_candidate.is_file()
+            else (root / ep_candidate)
+        )
+    else:
+        resolved_endpoints = root / "config" / "endpoints.yaml"
     resolved_schemas = schemas_dir or (root / "schemas")
 
     return RuntimeConfig(

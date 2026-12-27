@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import secrets
 import selectors
 import shutil
@@ -11,7 +12,6 @@ import signal
 import subprocess
 import sys
 import time
-from dataclasses import dataclass
 from typing import Mapping, Optional, Sequence
 
 from gwtest.core import DebugConfig
@@ -26,7 +26,7 @@ def build_wrapped_payload(
     start_marker: str,
     end_marker: str,
 ) -> str:
-    """Wrap a command in a POSIX shell breakout script compatible with embedded CLI menus."""
+    """Wrap a command in a POSIX shell breakout script preserving remote exit status."""
     return (
         "\n".join(
             [
@@ -34,7 +34,8 @@ def build_wrapped_payload(
                 f"export PATH={_DEFAULT_REMOTE_PATH}",
                 f'echo "{start_marker}"',
                 remote_cmd,
-                f'echo "{end_marker}"',
+                "__gwtest_rc=$?",
+                f'printf "%s:%s\\n" "{end_marker}" "$__gwtest_rc"',
                 "exit",
                 "exit",
             ]
@@ -43,11 +44,65 @@ def build_wrapped_payload(
     )
 
 
-def _is_marker_line(line: str, marker: str) -> bool:
+def _is_start_marker_line(line: str, marker: str) -> bool:
     stripped = line.strip()
     if stripped == marker:
         return True
-    return marker in stripped and "echo " not in stripped
+    if "echo " in stripped or "printf " in stripped or '""' in stripped:
+        return False
+    return marker in stripped
+
+
+def _parse_end_marker_rc(line: str, end_marker: str) -> Optional[int]:
+    """Return captured integer exit code if `line` is an executed end-marker line, else None."""
+    stripped = line.strip()
+    if not stripped or "echo " in stripped or "printf " in stripped or '""' in stripped:
+        return None
+    idx = stripped.find(end_marker)
+    if idx == -1:
+        return None
+    tail = stripped[idx + len(end_marker) :].strip()
+    if not tail:
+        return 0
+    if tail.startswith(":"):
+        m = re.match(r"^:(-?\d+)\b", tail)
+        if m is not None:
+            return int(m.group(1))
+    return None
+
+
+def extract_marked_result(
+    raw_stdout: str,
+    *,
+    start_marker: str,
+    end_marker: str,
+) -> Optional[tuple[str, int]]:
+    """Extract (stdout, return_code) strictly between start_marker and end_marker lines."""
+    normalized = raw_stdout.replace("\r", "")
+    lines = normalized.split("\n")
+    start_idx: Optional[int] = None
+    for idx, line in enumerate(lines):
+        if _is_start_marker_line(line, start_marker):
+            start_idx = idx + 1
+            break
+    if start_idx is None:
+        return None
+
+    # Require a trailing newline (i.e. not the final unterminated chunk) when reading
+    # streaming output so `:rc` after `end_marker` cannot be truncated mid-transmission.
+    has_trailing_newline = raw_stdout.endswith(("\n", "\r"))
+    remaining_lines = lines[start_idx:]
+    last_idx = len(remaining_lines) - 1
+
+    collected: list[str] = []
+    for rel_idx, line in enumerate(remaining_lines):
+        rc = _parse_end_marker_rc(line, end_marker)
+        if rc is not None:
+            if rel_idx == last_idx and not has_trailing_newline:
+                return None
+            return "\n".join(collected), rc
+        collected.append(line)
+    return None
 
 
 def extract_marked_output(
@@ -57,22 +112,10 @@ def extract_marked_output(
     end_marker: str,
 ) -> Optional[str]:
     """Extract command output strictly between start_marker and end_marker lines."""
-    normalized = raw_stdout.replace("\r", "")
-    lines = normalized.split("\n")
-    start_idx: Optional[int] = None
-    for idx, line in enumerate(lines):
-        if _is_marker_line(line, start_marker):
-            start_idx = idx + 1
-            break
-    if start_idx is None:
-        return None
-
-    collected: list[str] = []
-    for line in lines[start_idx:]:
-        if _is_marker_line(line, end_marker):
-            return "\n".join(collected)
-        collected.append(line)
-    return None
+    # Accept unterminated final marker line for direct string unit tests when complete.
+    probe = raw_stdout if raw_stdout.endswith(("\n", "\r")) else f"{raw_stdout}\n"
+    parsed = extract_marked_result(probe, start_marker=start_marker, end_marker=end_marker)
+    return parsed[0] if parsed is not None else None
 
 
 def _terminate_proc(proc: subprocess.Popen[bytes]) -> None:
@@ -102,7 +145,7 @@ def _terminate_proc(proc: subprocess.Popen[bytes]) -> None:
 
 
 class SshDutCollector:
-    """Executes read-only triage commands over OpenSSH without shell=True or CLI passwords."""
+    """Executes commands over OpenSSH without shell=True or CLI passwords."""
 
     def __init__(self, config: DebugConfig) -> None:
         self._config = config
@@ -142,6 +185,8 @@ class SshDutCollector:
             argv.extend(["-o", "BatchMode=yes"])
         if self._config.key_path:
             argv.extend(["-i", self._config.key_path])
+        if self._config.interface:
+            argv.extend(["-B", self._config.interface])
 
         argv.append(f"{self._config.user}@{self._config.host}")
         if remote_cmd is not None:
@@ -160,7 +205,7 @@ class SshDutCollector:
         *,
         base_env: Optional[Mapping[str, str]] = None,
     ) -> CommandOutput:
-        """Pipe a `sh`-wrapped command payload over SSH and extract delimited stdout."""
+        """Pipe a `sh`-wrapped command payload over SSH and extract delimited stdout and exit code."""
         try:
             argv = self.build_argv(None)
         except (ValueError, FileNotFoundError) as exc:
@@ -190,7 +235,7 @@ class SshDutCollector:
 
         stdout_chunks: list[bytes] = []
         stderr_chunks: list[bytes] = []
-        extracted: Optional[str] = None
+        extracted: Optional[tuple[str, int]] = None
         timed_out = False
 
         try:
@@ -234,7 +279,7 @@ class SshDutCollector:
                         if key.data == "stdout":
                             stdout_chunks.append(chunk)
                             so_far = b"".join(stdout_chunks).decode("utf-8", errors="replace")
-                            extracted = extract_marked_output(
+                            extracted = extract_marked_result(
                                 so_far,
                                 start_marker=start_marker,
                                 end_marker=end_marker,
@@ -254,7 +299,8 @@ class SshDutCollector:
                 except subprocess.TimeoutExpired:
                     _terminate_proc(proc)
                 stderr_text = b"".join(stderr_chunks).decode("utf-8", errors="replace")
-                return CommandOutput(return_code=0, stdout=extracted, stderr=stderr_text)
+                out_body, remote_rc = extracted
+                return CommandOutput(return_code=remote_rc, stdout=out_body, stderr=stderr_text)
 
             if timed_out:
                 _terminate_proc(proc)
@@ -292,8 +338,9 @@ class SshDutCollector:
         if rc != 0:
             return CommandOutput(rc, stdout_text, stderr_text)
 
-        extracted = extract_marked_output(
-            stdout_text,
+        probe = stdout_text if stdout_text.endswith(("\n", "\r")) else f"{stdout_text}\n"
+        extracted = extract_marked_result(
+            probe,
             start_marker=start_marker,
             end_marker=end_marker,
         )
@@ -306,17 +353,18 @@ class SshDutCollector:
                     "verify the remote CLI supports entering 'sh'."
                 ),
             )
-        return CommandOutput(return_code=0, stdout=extracted, stderr=stderr_text)
+        out_body, remote_rc = extracted
+        return CommandOutput(return_code=remote_rc, stdout=out_body, stderr=stderr_text)
 
 
 def _build_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m gwtest.debug.ssh_collector",
-        description="Run a read-only command on a Gateway DUT via SshDutCollector (with automatic sh breakout).",
+        description="Run a command on a Gateway DUT via SshDutCollector (with automatic sh breakout).",
     )
     parser.add_argument("-H", "--host", default=os.environ.get("GWTEST_DEBUG_HOST", "192.168.1.1"), help="DUT SSH host.")
     parser.add_argument("-p", "--port", type=int, default=int(os.environ.get("GWTEST_DEBUG_PORT", "22")), help="SSH port.")
-    parser.add_argument("-u", "--user", default=os.environ.get("GWTEST_DEBUG_USER", "admin"), help="SSH username.")
+    parser.add_argument("-u", "--user", default=os.environ.get("GWTEST_DEBUG_USER", "root"), help="SSH username.")
     parser.add_argument(
         "-P",
         "--password",
@@ -324,6 +372,12 @@ def _build_cli_parser() -> argparse.ArgumentParser:
         help="SSH password (or set GWTEST_DEBUG_PASS / SSHPASS env var).",
     )
     parser.add_argument("-i", "--key", default=os.environ.get("GWTEST_DEBUG_KEY") or None, help="SSH private key path.")
+    parser.add_argument(
+        "-I",
+        "--interface",
+        default=os.environ.get("GWTEST_DEBUG_IFACE") or None,
+        help="Optional outbound interface passed to ssh -B.",
+    )
     parser.add_argument(
         "-N",
         "--netns",
@@ -351,6 +405,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         user=args.user,
         password=args.password,
         key_path=args.key,
+        interface=args.interface,
         netns=netns,
         timeout_s=args.timeout,
     )

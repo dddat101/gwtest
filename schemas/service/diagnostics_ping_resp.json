@@ -7,6 +7,9 @@
       "type": "string",
       "enum": ["Requested", "Complete", "Error"]
     },
+    "IPAddressUsed": {
+      "type": "string"
+    },
     "IpAddressUsed": {
       "type": "string"
     },
@@ -30,6 +33,7 @@
   },
   "required": ["status", "successCount", "failureCount"],
   "anyOf": [
+    { "required": ["IPAddressUsed"] },
     { "required": ["IpAddressUsed"] },
     { "required": ["ipAddressUsed"] }
   ]

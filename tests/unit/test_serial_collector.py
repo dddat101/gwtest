@@ -9,8 +9,11 @@ from typing import Any
 
 import pytest
 
+from gwtest import CommandConfigAdapter, GwTestError
 from gwtest.core import DebugConfig, load_runtime_config
 from gwtest.debug.serial_collector import SerialDutCollector
+
+pytestmark = pytest.mark.unit
 
 
 class _FakeSerialPort:
@@ -50,13 +53,13 @@ def _install_fake_serial(monkeypatch: pytest.MonkeyPatch, port: _FakeSerialPort)
     monkeypatch.setitem(__import__("sys").modules, "serial", fake_mod)
 
 
-def _echo_cmd_output(cmd_line: str, body: str) -> str:
+def _echo_cmd_output(cmd_line: str, body: str, *, rc: int = 0) -> str:
     m_start = re.search(r'__GWTEST_SER_START_""([0-9a-f]+__)"', cmd_line)
     m_end = re.search(r'__GWTEST_SER_END_""([0-9a-f]+__)"', cmd_line)
     assert m_start and m_end
     start_marker = f"__GWTEST_SER_START_{m_start.group(1)}"
     end_marker = f"__GWTEST_SER_END_{m_end.group(1)}"
-    return f"{cmd_line}\n{start_marker}\r\n{body}\r\n{end_marker}\r\n# "
+    return f"{cmd_line}\n{start_marker}\r\n{body}\r\n{end_marker}:{rc}\r\n# "
 
 
 def test_serial_login_uses_dedicated_uart_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -245,3 +248,29 @@ debug:
     assert cfg.debug.serial_baud == 9600
     assert cfg.debug.serial_user == "uart-user"
     assert cfg.debug.serial_pass == "uart-password"
+
+
+def test_serial_nonzero_exit_code_propagates_to_command_config_adapter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state = {"step": "banner"}
+
+    def responder(data: str) -> str:
+        if state["step"] == "banner":
+            state["step"] = "shell"
+            return "\r\n# "
+        assert "echo bad; # trailing comment\n" in data
+        return _echo_cmd_output(data, "command-failed", rc=17)
+
+    port = _FakeSerialPort(responder)
+    _install_fake_serial(monkeypatch, port)
+
+    cfg = DebugConfig(enabled=True, transport="serial", timeout_s=5.0)
+    adapter = CommandConfigAdapter.from_debug_config(cfg)
+    out = adapter.run("echo bad; # trailing comment")
+    assert out.return_code == 17
+    assert out.stdout == "command-failed"
+
+    state["step"] = "banner"
+    with pytest.raises(GwTestError, match="rc=17"):
+        adapter.check_run("echo bad; # trailing comment")

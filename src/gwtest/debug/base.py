@@ -8,9 +8,9 @@ import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Mapping, Optional, Protocol
+from typing import Mapping, Optional
 
-from gwtest.core import DebugConfig, HttpTraceRecorder
+from gwtest.core import CommandExecutor, DebugConfig, HttpTraceRecorder
 
 from .serial_collector import SerialDutCollector
 from .ssh_collector import CommandOutput, SshDutCollector
@@ -18,11 +18,8 @@ from .triage import triage_command_for_nodeid
 
 _SAFE_FILE_RE = re.compile(r"[^A-Za-z0-9_.-]+")
 
-
-class DutCommandCollector(Protocol):
-    """Protocol implemented by SSH, Serial, and optional External collectors."""
-
-    def run_command(self, remote_cmd: str) -> CommandOutput: ...
+# Backward-compatible alias unifying debug collectors with gwtest.core.CommandExecutor.
+DutCommandCollector = CommandExecutor
 
 
 class ExternalScriptCollector:

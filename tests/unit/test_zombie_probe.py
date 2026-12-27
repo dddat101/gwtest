@@ -132,6 +132,19 @@ def test_ssh_collector_places_sshpass_before_sudo_netns_exec() -> None:
     assert "ip" in argv and "netns" in argv and "ns-pc" in argv
     assert "secret" not in argv
 
+    iface_argv = SshDutCollector(
+        DebugConfig(
+            enabled=True,
+            transport="ssh",
+            host="192.168.1.1",
+            user="root",
+            key_path="/tmp/fake_key",
+            netns=None,
+            interface="eth1",
+        )
+    ).build_argv("id")
+    assert "-B" in iface_argv and iface_argv[iface_argv.index("-B") + 1] == "eth1"
+
 
 def test_ssh_collector_wraps_payload_with_sh_and_extracts_marked_output(
     monkeypatch: pytest.MonkeyPatch,
@@ -150,7 +163,8 @@ def test_ssh_collector_wraps_payload_with_sh_and_extracts_marked_output(
     assert any("PATH=" in ln for ln in lines)
     assert 'echo "__START__"' in lines
     assert "echo hello" in lines
-    assert 'echo "__END__"' in lines
+    assert "__gwtest_rc=$?" in lines
+    assert 'printf "%s:%s\\n" "__END__" "$__gwtest_rc"' in lines
     assert lines[-2:] == ["exit", "exit"]
 
     noisy_dut_output = (
@@ -180,12 +194,13 @@ def test_ssh_collector_wraps_payload_with_sh_and_extracts_marked_output(
 
     # Simulate an embedded router CLI that accepts `sh`, emits markers + payload, and never exits
     sim_script = (
-        "import sys, time\n"
+        "import re, sys, time\n"
         "data = sys.stdin.read()\n"
         "assert data.startswith('sh\\n'), data\n"
-        "start_m = next(l.split('\"')[1] for l in data.splitlines() if '__GWTEST_SSH_START_' in l)\n"
-        "end_m = next(l.split('\"')[1] for l in data.splitlines() if '__GWTEST_SSH_END_' in l)\n"
-        "sys.stdout.write(f'Router CLI\\r\\n> sh\\r\\n{start_m}\\r\\n202|1|Z (zombie)|worker_a\\r\\n{end_m}\\r\\n')\n"
+        "start_m = re.search(r'__GWTEST_SSH_START_[0-9a-f]+__', data).group(0)\n"
+        "end_m = re.search(r'__GWTEST_SSH_END_[0-9a-f]+__', data).group(0)\n"
+        "rc = 23 if 'fail_cmd' in data else 0\n"
+        "sys.stdout.write(f'Router CLI\\r\\n> sh\\r\\n{start_m}\\r\\n202|1|Z (zombie)|worker_a\\r\\n{end_m}:{rc}\\r\\n')\n"
         "sys.stdout.flush()\n"
         "time.sleep(30)\n"
     )
@@ -196,6 +211,10 @@ def test_ssh_collector_wraps_payload_with_sh_and_extracts_marked_output(
     assert res.return_code == 0
     assert res.stdout == "202|1|Z (zombie)|worker_a"
     assert elapsed < 2.0
+
+    res_fail = collector.run_command("fail_cmd")
+    assert res_fail.return_code == 23
+    assert res_fail.stdout == "202|1|Z (zombie)|worker_a"
 
     # Verify timeout surfaces decoded partial stderr/stdout for immediate diagnosis
     timeout_cfg = DebugConfig(

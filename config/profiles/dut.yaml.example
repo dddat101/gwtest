@@ -5,7 +5,7 @@ mode: "live"
 connection:
   base_url: "https://192.168.1.1"
   netns: "ns-pc"                # Linux network namespace for DUT access (set "" or use --no-netns for host)
-  api_prefix: "/api/v1"
+  # api_prefix: "/api/v1"       # Omit to inherit api_prefix from config/endpoints.yaml
   username: "admin"
   password: "change-me"
   verify_tls: false
@@ -20,10 +20,6 @@ targets:
   hostname_resolvable: "example.test"
   hostname_unresolvable: "nonexistent.gwtest.invalid"
   ipv6_reachable: "2001:db8:10::1"
-  ipv6_linklocal: ""
-  ipv6_src_addr: "2001:db8:10::1000"
-  ipv6_src_iface: "br0"
-  ipv6_unassignable: "2001:db8::9999"
 
 debug:
   enabled: true
@@ -34,7 +30,7 @@ debug:
   password: ""                  # Passed via SSHPASS env var, never on CLI argv
   key_path: ""
   netns: ""                     # Inherits connection.netns (default ns-pc) if left empty
-  interface: ""                 # Optional outbound interface
+  interface: ""                 # Optional outbound interface (passed via ssh -B / external -I)
   serial_dev: "/dev/ttyUSB0"
   serial_baud: 115200
   serial_user: "admin"

@@ -81,3 +81,103 @@ def test_from_debug_config_accepts_executor_override() -> None:
     adapter = CommandConfigAdapter.from_debug_config(cfg, executor=fake)
     assert adapter.name == "ssh"
     assert adapter.check_run("echo hi") == "override-ok"
+
+
+def test_conftest_failure_triage_and_config_adapter_fixture_end_to_end(tmp_path: Path) -> None:
+    import os
+    import subprocess
+    import sys
+
+    repo_root = Path(__file__).resolve().parents[2]
+    clean_env = {k: v for k, v in os.environ.items() if not k.startswith("GWTEST_")}
+
+    collector_script = tmp_path / "fake_collector.sh"
+    collector_script.write_text(
+        '#!/usr/bin/env bash\necho "EXTERNAL_COLLECTOR_OK:$2"\n',
+        encoding="utf-8",
+    )
+
+    conftest_shim = tmp_path / "conftest.py"
+    conftest_shim.write_text(
+        f"""
+import importlib.util
+
+_spec = importlib.util.spec_from_file_location("_gwtest_root_conftest", {str(repo_root / "tests" / "conftest.py")!r})
+_mod = importlib.util.module_from_spec(_spec)
+assert _spec.loader is not None
+_spec.loader.exec_module(_mod)
+for _name in dir(_mod):
+    if not _name.startswith("__"):
+        globals()[_name] = getattr(_mod, _name)
+""",
+        encoding="utf-8",
+    )
+
+    probe_suite = tmp_path / "test_triage_and_adapter_probe.py"
+    probe_suite.write_text(
+        """
+import pytest
+
+
+@pytest.mark.api
+def test_call_phase_http_failure_writes_triage_bundle(api_client):
+    api_client.gateway.get_login_auth_raw()
+    raise AssertionError("simulated call-phase API failure")
+
+
+@pytest.fixture()
+def broken_setup_client(api_client):
+    api_client.gateway.get_login_auth_raw()
+    raise RuntimeError("simulated setup-phase failure after HTTP exchange")
+
+
+@pytest.mark.api
+def test_setup_phase_failure_writes_triage_bundle(broken_setup_client):
+    assert broken_setup_client
+
+
+def test_non_http_config_adapter_pass_and_fail_triage(config_adapter):
+    out = config_adapter.check_run("uname -s")
+    assert "EXTERNAL_COLLECTOR_OK:uname -s" in out
+    raise AssertionError("simulated non-HTTP adapter test failure")
+""",
+        encoding="utf-8",
+    )
+
+    triage_dir = tmp_path / "triage_logs"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            str(probe_suite),
+            "-c",
+            str(repo_root / "pyproject.toml"),
+            "--dut-debug",
+            "--dut-transport=external",
+            f"--debug-collector={collector_script}",
+            f"--debug-output-dir={triage_dir}",
+            "-v",
+        ],
+        cwd=str(tmp_path),
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode != 0
+    logs = sorted(triage_dir.glob("*.log"))
+    assert len(logs) == 3, f"expected 3 triage logs, got {logs}\n{proc.stdout}\n{proc.stderr}"
+
+    by_name = {p.name: p.read_text(encoding="utf-8") for p in logs}
+    call_log = next(v for k, v in by_name.items() if "call_phase" in k)
+    assert "=== HTTP TRACE (REDACTED) ===" in call_log
+    assert "EXTERNAL_COLLECTOR_OK:" in call_log
+
+    setup_log = next(v for k, v in by_name.items() if "setup_phase" in k)
+    assert "simulated setup-phase failure after HTTP exchange" in setup_log
+    assert "=== HTTP TRACE (REDACTED) ===" in setup_log
+
+    adapter_log = next(v for k, v in by_name.items() if "non_http_config_adapter" in k)
+    assert "simulated non-HTTP adapter test failure" in adapter_log
+    assert "EXTERNAL_COLLECTOR_OK:" in adapter_log

@@ -69,6 +69,16 @@ gwtest/
 3. Add a matching mock handler under `src/gwtest/mock/<domain>/` and register it in `src/gwtest/mock/server.py`.
 4. Add tests under `tests/api/<domain>/` and mark them with `pytestmark = [pytest.mark.api, ...]`.
 
+## Direct SSH / Serial / External Configuration Testing
+
+Tests can request the `config_adapter` fixture (or instantiate `CommandConfigAdapter.from_debug_config(runtime_config.debug)`) to run commands over SSH, Serial, or an external script (`--debug-collector`) with exit-code verification:
+
+```python
+def test_dut_hostname_over_ssh(config_adapter):
+    output = config_adapter.check_run("uname -s")
+    assert "Linux" in output
+```
+
 ## Configuration Precedence
 
 `CLI flags` > `GWTEST_*` environment variables > profile YAML > built-in defaults.

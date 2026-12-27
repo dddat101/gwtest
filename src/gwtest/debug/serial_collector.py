@@ -9,7 +9,7 @@ from typing import Any, Optional
 
 from gwtest.core import DebugConfig
 
-from .ssh_collector import CommandOutput, extract_marked_output
+from .ssh_collector import CommandOutput, extract_marked_result
 
 _LOGIN_PROMPT_RE = re.compile(r"(?:^|[\r\n])\s*login\s*:\s*$", re.IGNORECASE)
 _PASSWORD_PROMPT_RE = re.compile(r"(?:^|[\r\n])\s*password\s*:\s*$", re.IGNORECASE)
@@ -19,12 +19,19 @@ _SHELL_PROMPT_RE = re.compile(r"(?:^|[\r\n])[^\r\n]*[#$]\s*$")
 
 
 class SerialDutCollector:
-    """Executes read-only triage commands over a serial TTY without external scripts."""
+    """Executes commands over a serial TTY without external scripts."""
 
     def __init__(self, config: DebugConfig) -> None:
         self._config = config
 
-    def _read_until_marker(self, port: Any, marker: str, deadline: float) -> tuple[str, bool]:
+    def _read_until_complete_result(
+        self,
+        port: Any,
+        *,
+        start_marker: str,
+        end_marker: str,
+        deadline: float,
+    ) -> tuple[str, Optional[tuple[str, int]]]:
         chunks: list[str] = []
         while time.monotonic() < deadline:
             waiting = getattr(port, "in_waiting", 0) or 1
@@ -32,11 +39,16 @@ class SerialDutCollector:
             if data:
                 chunks.append(data.decode("utf-8", errors="replace"))
                 joined = "".join(chunks)
-                if marker in joined:
-                    return joined, True
+                parsed = extract_marked_result(
+                    joined,
+                    start_marker=start_marker,
+                    end_marker=end_marker,
+                )
+                if parsed is not None:
+                    return joined, parsed
             else:
                 time.sleep(0.05)
-        return "".join(chunks), False
+        return "".join(chunks), None
 
     def _read_until_patterns(
         self,
@@ -148,7 +160,7 @@ class SerialDutCollector:
         return None, kind
 
     def run_command(self, remote_cmd: str) -> CommandOutput:
-        """Open serial device, handle optional login prompt, and capture command output."""
+        """Open serial device, handle optional login prompt, and capture stdout + exit code."""
         try:
             import serial  # type: ignore[import-untyped]
         except ImportError:
@@ -182,28 +194,31 @@ class SerialDutCollector:
                 token = secrets.token_hex(4)
                 start_marker = f"__GWTEST_SER_START_{token}__"
                 end_marker = f"__GWTEST_SER_END_{token}__"
-                # Split markers in the command line so an 80-column TTY echo wrap
-                # can never match the literal start/end markers before execution.
+                # Split markers across quoted fragments so an 80-column TTY echo wrap
+                # can never match the literal start/end markers before execution, and
+                # separate commands by newlines so trailing ';' or '#' comments are safe.
                 wrapped = (
-                    f'echo "__GWTEST_SER_START_""{token}__"; '
-                    f'{remote_cmd}; '
-                    f'echo "__GWTEST_SER_END_""{token}__"\r'
+                    f'echo "__GWTEST_SER_START_""{token}__"\n'
+                    f"{remote_cmd}\n"
+                    "__gwtest_rc=$?\n"
+                    f'printf "%s:%s\\n" "__GWTEST_SER_END_""{token}__" "$__gwtest_rc"\r'
                 )
                 port.write(wrapped.encode("utf-8"))
-                raw_out, found = self._read_until_marker(port, end_marker, deadline)
-                extracted = extract_marked_output(
-                    raw_out,
+                raw_out, parsed = self._read_until_complete_result(
+                    port,
                     start_marker=start_marker,
                     end_marker=end_marker,
+                    deadline=deadline,
                 )
-                cleaned = extracted if extracted is not None else raw_out.split(end_marker, 1)[0].strip()
-                if not found:
+                if parsed is None:
+                    cleaned = raw_out.split(end_marker, 1)[0].strip()
                     return CommandOutput(
                         return_code=124,
                         stdout=cleaned,
                         stderr=f"Serial command timed out after {self._config.timeout_s:.1f}s",
                     )
-                return CommandOutput(return_code=0, stdout=cleaned, stderr="")
+                cleaned, remote_rc = parsed
+                return CommandOutput(return_code=remote_rc, stdout=cleaned, stderr="")
         except OSError as exc:
             return CommandOutput(
                 return_code=126,

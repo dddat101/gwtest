@@ -524,6 +524,7 @@ def test_manager_all_mode_discards_skipped_and_handles_extra_points_merge_and_mo
 @pytest.mark.unit
 def test_pytest_cli_accepts_pcap_options_without_colliding_with_pytest_capture() -> None:
     repo_root = Path(__file__).resolve().parents[2]
+    clean_env = {k: v for k, v in os.environ.items() if not k.startswith("GWTEST_")}
     proc = subprocess.run(
         [
             sys.executable,
@@ -535,6 +536,7 @@ def test_pytest_cli_accepts_pcap_options_without_colliding_with_pytest_capture()
             "-q",
         ],
         cwd=str(repo_root),
+        env=clean_env,
         capture_output=True,
         text=True,
         check=False,
@@ -615,6 +617,7 @@ def test_setup_login_failure_retained(failing_authed_client):
         encoding="utf-8",
     )
 
+    clean_env = {k: v for k, v in os.environ.items() if not k.startswith("GWTEST_")}
     cap_all_dir = tmp_path / "caps_all"
     proc_all = subprocess.run(
         [
@@ -629,6 +632,7 @@ def test_setup_login_failure_retained(failing_authed_client):
             "-q",
         ],
         cwd=str(repo_root),
+        env=clean_env,
         capture_output=True,
         text=True,
         check=False,
@@ -649,6 +653,7 @@ def test_setup_login_failure_retained(failing_authed_client):
             "-q",
         ],
         cwd=str(repo_root),
+        env=clean_env,
         capture_output=True,
         text=True,
         check=False,

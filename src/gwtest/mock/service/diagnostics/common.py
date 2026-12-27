@@ -44,12 +44,6 @@ def is_valid_diag_target(target: str, ip_version: str) -> bool:
     return False
 
 
-def is_valid_interface(name: str, existing: set[str]) -> bool:
-    if not name or len(name) >= 16 or "/" in name or name in {".", ".."}:
-        return False
-    return name in existing
-
-
 def error_400() -> tuple[int, dict[str, object]]:
     return 400, {
         "error": {

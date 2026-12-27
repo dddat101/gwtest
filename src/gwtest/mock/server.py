@@ -172,6 +172,9 @@ class MockGatewayServer:
             def do_PUT(self) -> None:
                 self._handle_any("PUT")
 
+            def do_PATCH(self) -> None:
+                self._handle_any("PATCH")
+
             def do_DELETE(self) -> None:
                 self._handle_any("DELETE")
 

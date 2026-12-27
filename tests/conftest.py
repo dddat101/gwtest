@@ -9,6 +9,7 @@ from typing import Any, Iterator, Optional
 import pytest
 
 from gwtest import (
+    CommandConfigAdapter,
     ConnectionConfig,
     GatewayClient,
     HttpTraceRecorder,
@@ -29,8 +30,15 @@ _GWTEST_LOG_KEY: pytest.StashKey[tuple[SessionLogTee, Any, Any]] = pytest.StashK
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
-    """Register gwtest profile, target, PCAP, and DUT failure-triage CLI options."""
+    """Register gwtest profile, target, PCAP, adapter, and DUT failure-triage CLI options."""
     group = parser.getgroup("gwtest", "Gateway validation framework options")
+    group.addoption(
+        "--mode",
+        action="store",
+        choices=("mock", "live"),
+        default=None,
+        help="Execution mode override: mock or live (default from profile YAML).",
+    )
     group.addoption(
         "--profile",
         action="store",
@@ -67,6 +75,12 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=None,
         help="Override API version prefix (default from endpoints.yaml, e.g. /api/v1).",
     )
+    group.addoption(
+        "--token-header",
+        action="store",
+        default=None,
+        help="Override HTTP session token header name (default: Access-Token).",
+    )
     group.addoption("--dut-user", action="store", default=None, help="Gateway API username.")
     group.addoption("--dut-pass", action="store", default=None, help="Gateway API password.")
     group.addoption(
@@ -97,6 +111,12 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         help="Collect DUT diagnostics (SSH/Serial/External) automatically on test failure.",
     )
     group.addoption(
+        "--no-dut-debug",
+        action="store_true",
+        default=None,
+        help="Disable automatic DUT diagnostic collection even if enabled in profile YAML.",
+    )
+    group.addoption(
         "--trace-http",
         action="store_true",
         default=False,
@@ -105,8 +125,9 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     group.addoption(
         "--dut-transport",
         action="store",
+        choices=("ssh", "serial", "external"),
         default=None,
-        help="DUT debug transport: ssh, serial, or external.",
+        help="DUT debug/config transport: ssh, serial, or external.",
     )
     group.addoption("--dut-ssh-host", action="store", default=None, help="DUT SSH host.")
     group.addoption("--dut-ssh-port", action="store", type=int, default=None, help="DUT SSH port.")
@@ -114,16 +135,42 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     group.addoption("--dut-ssh-pass", action="store", default=None, help="DUT SSH password.")
     group.addoption("--dut-ssh-key", action="store", default=None, help="DUT SSH private key path.")
     group.addoption("--dut-serial-dev", action="store", default=None, help="DUT serial device path.")
-    group.addoption("--dut-serial-baud", action="store", default=None, help="DUT serial baud rate.")
+    group.addoption("--dut-serial-baud", action="store", type=int, default=None, help="DUT serial baud rate.")
     group.addoption("--dut-serial-user", action="store", default=None, help="DUT serial console username.")
     group.addoption("--dut-serial-pass", action="store", default=None, help="DUT serial console password.")
     group.addoption("--dut-netns", action="store", default=None, help="Linux netns for DUT SSH.")
-    group.addoption("--dut-iface", action="store", default=None, help="Outbound interface for DUT debug.")
+    group.addoption("--dut-iface", action="store", default=None, help="Outbound interface for DUT SSH/external.")
     group.addoption(
         "--debug-collector",
         action="store",
         default=None,
-        help="Optional external diagnostic collector script path.",
+        help="Optional external diagnostic/config collector script path.",
+    )
+    group.addoption(
+        "--debug-output-dir",
+        action="store",
+        default=None,
+        help="Output directory for failure triage logs (default: artifacts/debug).",
+    )
+    group.addoption(
+        "--trace-buffer-size",
+        action="store",
+        type=int,
+        default=None,
+        help="Maximum redacted HTTP exchanges retained per test (default: 20).",
+    )
+    group.addoption(
+        "--debug-timeout",
+        action="store",
+        type=float,
+        default=None,
+        help="Timeout (s) for DUT debug/config command execution (default: 15).",
+    )
+    group.addoption(
+        "--ping-result-file",
+        action="store",
+        default=None,
+        help="Optional DUT-side ping output file inspected during ping failure triage.",
     )
     group.addoption("--ping-ipv4-target", action="store", default=None, help="Reachable IPv4 target.")
     group.addoption(
@@ -133,25 +180,13 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         help="Unreachable IPv4 target for packet loss testing.",
     )
     group.addoption("--ping-hostname", action="store", default=None, help="Resolvable DNS hostname.")
+    group.addoption(
+        "--ping-hostname-unresolvable",
+        action="store",
+        default=None,
+        help="Unresolvable DNS hostname for negative resolution testing.",
+    )
     group.addoption("--ping-ipv6-target", action="store", default=None, help="Reachable IPv6 target.")
-    group.addoption(
-        "--ping-ipv6-linklocal",
-        action="store",
-        default=None,
-        help="Reachable link-local IPv6 target (fe80::...).",
-    )
-    group.addoption(
-        "--ping-ipv6-src-addr",
-        action="store",
-        default=None,
-        help="Explicit DUT IPv6 source address for source-bind testing.",
-    )
-    group.addoption(
-        "--ping-ipv6-src-iface",
-        action="store",
-        default=None,
-        help="Existing DUT interface name for IPv6 source-bind testing.",
-    )
     group.addoption(
         "--pcap",
         action="store",
@@ -231,12 +266,14 @@ def pytest_unconfigure(config: pytest.Config) -> None:
 
 def _extract_cli_overrides(pytestconfig: pytest.Config) -> dict[str, object]:
     keys = (
+        "mode",
         "profile",
         "endpoints_file",
         "dut_url",
         "netns",
         "no_netns",
         "api_prefix",
+        "token_header",
         "dut_user",
         "dut_pass",
         "dut_verify_tls",
@@ -244,6 +281,7 @@ def _extract_cli_overrides(pytestconfig: pytest.Config) -> dict[str, object]:
         "api_poll_interval",
         "api_poll_timeout",
         "dut_debug",
+        "no_dut_debug",
         "dut_transport",
         "dut_ssh_host",
         "dut_ssh_port",
@@ -257,13 +295,15 @@ def _extract_cli_overrides(pytestconfig: pytest.Config) -> dict[str, object]:
         "dut_netns",
         "dut_iface",
         "debug_collector",
+        "debug_output_dir",
+        "trace_buffer_size",
+        "debug_timeout",
+        "ping_result_file",
         "ping_ipv4_target",
         "ping_ipv4_unreachable",
         "ping_hostname",
+        "ping_hostname_unresolvable",
         "ping_ipv6_target",
-        "ping_ipv6_linklocal",
-        "ping_ipv6_src_addr",
-        "ping_ipv6_src_iface",
         "pcap",
         "pcap_dir",
         "pcap_netns",
@@ -320,6 +360,26 @@ def triage_manager(runtime_config: RuntimeConfig) -> FailureTriageManager:
 
 
 @pytest.fixture(scope="session")
+def config_adapter(
+    runtime_config: RuntimeConfig,
+    triage_manager: FailureTriageManager,
+) -> CommandConfigAdapter:
+    """Session-scoped SSH/Serial/External CommandConfigAdapter for direct DUT commands."""
+    has_external = runtime_config.debug.external_collector is not None
+    if not runtime_config.is_live() and not has_external:
+        pytest.skip(
+            "config_adapter requires live mode (--profile dut.local / --dut-url) "
+            "or an explicit --debug-collector script."
+        )
+    adapter_name = (
+        "external"
+        if runtime_config.debug.transport == "external" or has_external
+        else runtime_config.debug.transport
+    )
+    return CommandConfigAdapter(adapter_name, triage_manager.resolve_collector())
+
+
+@pytest.fixture(scope="session")
 def dut_process_probe(
     runtime_config: RuntimeConfig,
     triage_manager: FailureTriageManager,
@@ -343,9 +403,14 @@ def dut_process_probe(
 
 
 @pytest.fixture()
-def http_trace_recorder(runtime_config: RuntimeConfig) -> HttpTraceRecorder:
+def http_trace_recorder(
+    request: pytest.FixtureRequest,
+    runtime_config: RuntimeConfig,
+) -> HttpTraceRecorder:
     """Per-test redacted HTTP trace buffer attached automatically to failure bundles."""
-    return HttpTraceRecorder(max_entries=runtime_config.debug.trace_buffer_size)
+    recorder = HttpTraceRecorder(max_entries=runtime_config.debug.trace_buffer_size)
+    setattr(request.node, "_gwtest_http_trace_recorder", recorder)
+    return recorder
 
 
 @pytest.fixture(scope="session")
@@ -416,9 +481,11 @@ def api_client(
     runtime_config: RuntimeConfig,
     effective_connection: ConnectionConfig,
     http_trace_recorder: HttpTraceRecorder,
+    triage_manager: FailureTriageManager,
     test_pcap_capture: Optional[ActiveCaptureHandle],
 ) -> Iterator[GatewayClient]:
     """Provide an unauthenticated GatewayClient instance."""
+    del triage_manager
     keylog_file = test_pcap_capture.ssl_keylog_file if test_pcap_capture is not None else None
     with GatewayClient.from_runtime_config(
         runtime_config,
@@ -434,9 +501,11 @@ def authed_client(
     runtime_config: RuntimeConfig,
     effective_connection: ConnectionConfig,
     http_trace_recorder: HttpTraceRecorder,
+    triage_manager: FailureTriageManager,
     test_pcap_capture: Optional[ActiveCaptureHandle],
 ) -> Iterator[GatewayClient]:
     """Provide an authenticated GatewayClient with guaranteed logout teardown."""
+    del triage_manager
     keylog_file = test_pcap_capture.ssl_keylog_file if test_pcap_capture is not None else None
     with GatewayClient.from_runtime_config(
         runtime_config,
@@ -469,14 +538,29 @@ def clean_ping_session(authed_client: GatewayClient) -> Iterator[GatewayClient]:
                 pass
 
 
+def _resolve_optional_fixture(item: pytest.Item, name: str) -> Any:
+    funcargs = getattr(item, "funcargs", None)
+    if isinstance(funcargs, dict) and name in funcargs:
+        return funcargs[name]
+    req = getattr(item, "_request", None)
+    if req is not None:
+        try:
+            return req.getfixturevalue(name)
+        except Exception:
+            return None
+    return None
+
+
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(
     item: pytest.Item,
     call: pytest.CallInfo[object],
 ) -> Iterator[None]:
     """Record capture outcomes, persist failure triage bundles, and display optional HTTP traces."""
+    del call
     outcome = yield
     report = outcome.get_result()
+
     if report.when == "setup":
         if report.failed:
             setattr(item, "_gwtest_capture_outcome", "failed")
@@ -484,48 +568,62 @@ def pytest_runtest_makereport(
         elif report.skipped:
             setattr(item, "_gwtest_capture_outcome", "skipped")
             setattr(item, "_gwtest_capture_duration", float(getattr(report, "duration", 0.0)))
+            return
+        else:
+            return
+    elif report.when == "call":
+        setattr(item, "_gwtest_capture_outcome", str(report.outcome))
+        setattr(item, "_gwtest_capture_duration", float(getattr(report, "duration", 0.0)))
+    else:
         return
 
-    if report.when != "call":
+    funcargs = getattr(item, "funcargs", None)
+    recorder = getattr(item, "_gwtest_http_trace_recorder", None)
+    if recorder is None and isinstance(funcargs, dict):
+        recorder = funcargs.get("http_trace_recorder")
+    has_http_entries = isinstance(recorder, HttpTraceRecorder) and bool(recorder.entries())
+
+    if report.when == "call" and not report.failed:
+        if has_http_entries and bool(item.config.getoption("--trace-http")):
+            assert isinstance(recorder, HttpTraceRecorder)
+            trace_text = recorder.format_text()
+            report.sections.append(("gwtest HTTP trace", trace_text))
+            tr = item.config.pluginmanager.get_plugin("terminalreporter")
+            if tr is not None:
+                tr.write_line("")
+                tr.write_sep("-", f"HTTP Trace: {item.nodeid}")
+                tr.write_line(trace_text)
         return
 
-    setattr(item, "_gwtest_capture_outcome", str(report.outcome))
-    setattr(item, "_gwtest_capture_duration", float(getattr(report, "duration", 0.0)))
-
-    if not hasattr(item, "funcargs"):
+    if not report.failed or getattr(item, "_gwtest_triage_done", False):
         return
 
-    funcargs = item.funcargs
-    recorder = funcargs.get("http_trace_recorder")
-    if not isinstance(recorder, HttpTraceRecorder) or not recorder.entries():
+    is_unit = item.get_closest_marker("unit") is not None
+    rt_cfg = (
+        funcargs.get("runtime_config")
+        if isinstance(funcargs, dict) and "runtime_config" in funcargs
+        else (None if is_unit and not has_http_entries else _resolve_optional_fixture(item, "runtime_config"))
+    )
+    collect_dut = bool(
+        not is_unit
+        and isinstance(rt_cfg, RuntimeConfig)
+        and rt_cfg.debug.enabled
+        and (rt_cfg.is_live() or rt_cfg.debug.external_collector is not None)
+    )
+    if not has_http_entries and not collect_dut:
         return
 
-    trace_http = bool(item.config.getoption("--trace-http"))
-    if trace_http and not report.failed:
-        trace_text = recorder.format_text()
-        report.sections.append(("gwtest HTTP trace", trace_text))
-        tr = item.config.pluginmanager.get_plugin("terminalreporter")
-        if tr is not None:
-            tr.write_line("")
-            tr.write_sep("-", f"HTTP Trace: {item.nodeid}")
-            tr.write_line(trace_text)
-
-    if not report.failed:
-        return
-
-    manager = funcargs.get("triage_manager")
-    rt_cfg = funcargs.get("runtime_config")
+    manager = _resolve_optional_fixture(item, "triage_manager")
     if not isinstance(manager, FailureTriageManager):
         return
 
-    collect_dut = bool(
-        isinstance(rt_cfg, RuntimeConfig) and rt_cfg.is_live() and rt_cfg.debug.enabled
-    )
+    setattr(item, "_gwtest_triage_done", True)
     artifact = manager.collect_failure_bundle(
         item.nodeid,
-        trace_recorder=recorder,
+        trace_recorder=recorder if has_http_entries else None,
         failure_text=str(report.longreprtext)[:2500],
         collect_dut=collect_dut,
     )
     report.sections.append(("gwtest triage artifact", artifact.summary))
-    report.sections.append(("gwtest HTTP trace", recorder.format_text()))
+    if has_http_entries and isinstance(recorder, HttpTraceRecorder):
+        report.sections.append(("gwtest HTTP trace", recorder.format_text()))

@@ -15,6 +15,7 @@ from gwtest import (
     ApiSchemaError,
     ApiTimeoutError,
     ConfigError,
+    ConnectionConfig,
     DebugConfig,
     EndpointNotFoundError,
     EndpointRegistry,
@@ -22,6 +23,7 @@ from gwtest import (
     HttpTraceRecorder,
     PingRequest,
     SchemaValidator,
+    StreamBody,
     derive_login_password,
     load_runtime_config,
 )
@@ -35,8 +37,10 @@ from gwtest.core import (
 )
 from gwtest.debug import (
     CommandOutput,
+    ExternalScriptCollector,
     FailureTriageManager,
     SshDutCollector,
+    build_ping_triage_command,
     triage_command_for_nodeid,
 )
 from gwtest.mock import MockGatewayServer
@@ -261,6 +265,7 @@ def test_ssh_collector_keeps_password_out_of_argv_and_triage_writes_artifact(tmp
 def test_client_raises_timeout_when_ping_exceeds_deadline() -> None:
     runtime = load_runtime_config(
         project_root=default_project_root(),
+        environ={},
         cli_overrides={"api_poll_interval": 0.02, "api_poll_timeout": 0.08},
     )
     with MockGatewayServer(runtime) as server:
@@ -283,7 +288,6 @@ def test_live_config_defaults_netns_to_ns_pc_and_supports_overrides() -> None:
     assert live_default.connection.poll_interval_s == 0.5
     assert live_default.connection.poll_timeout_s == 30.0
     assert live_default.targets.hostname_resolvable is None
-    assert live_default.targets.ipv6_linklocal is None
     assert live_default.targets.ipv4_unreachable == "198.51.100.254"
     if sys.platform.startswith("linux"):
         assert live_default.connection.netns == DEFAULT_LIVE_NETNS
@@ -352,3 +356,211 @@ def test_template_resource_subpackages_work_end_to_end() -> None:
             assert ping_res.success_count == 2
             assert extract_ip_address_used(ping_res.raw_body) == "10.10.0.1"
             client.gateway.auth.logout()
+
+
+def test_ping_triage_command_quotes_untrusted_file_path() -> None:
+    injected = "/tmp/p.txt'; touch /tmp/pwned; '"
+    cmd = build_ping_triage_command(injected)
+    # Execute in POSIX `sh -n` syntax check and real `sh -c` with a harmless temp marker
+    marker = Path("/tmp/gwtest_should_never_exist_triage_quote_check")
+    if marker.exists():
+        marker.unlink()
+    safe_cmd = build_ping_triage_command(f"/tmp/x'; touch {marker}; '")
+    import subprocess
+
+    proc = subprocess.run(["sh", "-c", safe_cmd], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0
+    assert not marker.exists()
+    assert "<absent>" in proc.stdout
+    assert "=== PING RESULT FILE (" in cmd
+
+
+def test_api_prefix_inherits_from_endpoints_yaml_unless_overridden(tmp_path: Path) -> None:
+    ep_file = tmp_path / "custom_endpoints.yaml"
+    ep_file.write_text(
+        "\n".join(
+            [
+                'api_prefix: "/rest/v9"',
+                "endpoints:",
+                "  gateway.login_auth:",
+                '    method: "GET"',
+                '    path: "/gateway/users/login/auth"',
+                "    auth_required: false",
+                '    resp_schema: "gateway/login_auth_resp.json"',
+                "  gateway.login:",
+                '    method: "POST"',
+                '    path: "/gateway/users/login"',
+                "    auth_required: false",
+                "  gateway.logout:",
+                '    method: "POST"',
+                '    path: "/gateway/users/logout"',
+                "    auth_required: true",
+                "  service.diagnostics_ping:",
+                '    method: "POST"',
+                '    path: "/service/diagnostics/ping"',
+                "    auth_required: true",
+                "  service.diagnostics_ping_stop:",
+                '    method: "POST"',
+                '    path: "/service/diagnostics/ping/stop"',
+                "    auth_required: true",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    rt = load_runtime_config(
+        project_root=default_project_root(),
+        endpoints_file=ep_file,
+        environ={},
+    )
+    assert rt.connection.api_prefix is None
+    with MockGatewayServer(rt) as server:
+        conn = rt.connection.with_base_url(server.base_url)
+        with GatewayClient.from_runtime_config(rt, connection_override=conn) as client:
+            assert client.endpoints.api_prefix == "/rest/v9"
+            resp = client.gateway.get_login_auth_raw()
+            assert resp.status_code == 200
+
+
+def test_config_rejects_invalid_numeric_values_and_supports_no_dut_debug(tmp_path: Path) -> None:
+    profile = tmp_path / "dut.yaml"
+    profile.write_text(
+        'mode: "live"\nconnection:\n  base_url: "https://192.0.2.1"\ndebug:\n  enabled: true\n',
+        encoding="utf-8",
+    )
+    cfg = load_runtime_config(
+        profile=str(profile),
+        project_root=default_project_root(),
+        environ={},
+        cli_overrides={"no_dut_debug": True},
+    )
+    assert cfg.debug.enabled is False
+
+    with pytest.raises(ConfigError):
+        load_runtime_config(
+            project_root=default_project_root(),
+            environ={"GWTEST_TIMEOUT_S": "not-a-number"},
+        )
+    with pytest.raises(ConfigError):
+        load_runtime_config(
+            project_root=default_project_root(),
+            environ={"GWTEST_DEBUG_PORT": "-22"},
+        )
+
+
+def test_validator_handles_non_json_bodies_and_uppercase_ip_field() -> None:
+    validator = SchemaValidator(default_project_root() / "schemas")
+    with pytest.raises(ApiSchemaError, match="expected JSON object"):
+        validator.validate_error_envelope(None)
+    with pytest.raises(ApiSchemaError, match="expected JSON object"):
+        validator.validate("common/error.json", None)
+
+    validator.validate(
+        "service/diagnostics_ping_resp.json",
+        {
+            "status": "Complete",
+            "IPAddressUsed": "10.10.0.1",
+            "successCount": 1,
+            "failureCount": 0,
+            "msg": ["ok"],
+        },
+        required_extra=("msg",),
+    )
+
+
+def test_custom_token_header_redaction_patch_method_stream_body_and_external_collector(
+    tmp_path: Path,
+) -> None:
+    runtime = load_runtime_config(
+        project_root=default_project_root(),
+        environ={},
+        cli_overrides={"token_header": "X-Custom-Session"},
+    )
+    ep_yaml = tmp_path / "ep.yaml"
+    ep_yaml.write_text(
+        "\n".join(
+            [
+                'api_prefix: "/api/v1"',
+                "endpoints:",
+                "  gateway.login_auth:",
+                '    method: "GET"',
+                '    path: "/gateway/users/login/auth"',
+                "    auth_required: false",
+                "  gateway.login:",
+                '    method: "POST"',
+                '    path: "/gateway/users/login"',
+                "    auth_required: false",
+                "  gateway.logout:",
+                '    method: "POST"',
+                '    path: "/gateway/users/logout"',
+                "    auth_required: true",
+                "  service.diagnostics_ping:",
+                '    method: "POST"',
+                '    path: "/service/diagnostics/ping"',
+                "    auth_required: true",
+                "  service.diagnostics_ping_stop:",
+                '    method: "POST"',
+                '    path: "/service/diagnostics/ping/stop"',
+                "    auth_required: true",
+                "  custom.patch_item:",
+                '    method: "PATCH"',
+                '    path: "/custom/item"',
+                "    auth_required: false",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    reg = EndpointRegistry.from_yaml(ep_yaml)
+    with MockGatewayServer(runtime, endpoints=reg) as server:
+        server.register_handler(
+            "custom.patch_item",
+            lambda body, _params, _tok: (200, {"patched": body.get("name")}),
+        )
+        conn: ConnectionConfig = runtime.connection.with_base_url(server.base_url)
+        transport = HttpTransport(conn)
+        try:
+            resp = transport.request(
+                "PATCH",
+                "/api/v1/custom/item",
+                json_body={"name": "demo"},
+                headers={"X-Custom-Session": "top-secret-session-value"},
+            )
+            assert resp.status_code == 200
+            assert resp.body == {"patched": "demo"}
+            trace_txt = transport.trace.format_text()
+            assert "top-secret-session-value" not in trace_txt
+            assert '"X-Custom-Session": "<REDACTED>"' in trace_txt
+        finally:
+            transport.close()
+
+    # StreamBody chunked reader coverage
+    payload_file = tmp_path / "payload.bin"
+    payload_file.write_bytes(b"MIDDLE")
+    sb = StreamBody(prefix=b"PRE-", file_path=payload_file, suffix=b"-POST", description="demo")
+    assert sb.total_length() == 15
+    with sb.open_reader() as reader:
+        assert len(reader) == 15
+        parts = [reader.read(4), reader.read(6), reader.read(10)]
+    assert b"".join(parts) == b"PRE-MIDDLE-POST"
+
+    # ExternalScriptCollector execution coverage
+    script = tmp_path / "collector.sh"
+    script.write_text('#!/usr/bin/env bash\necho "ext:$2"\n', encoding="utf-8")
+    ext_cfg = DebugConfig(
+        enabled=True,
+        transport="external",
+        host="192.0.2.1",
+        port=2222,
+        user="root",
+        password="secret",
+        interface="eth0",
+        netns="ns-pc",
+        external_collector=script,
+    )
+    ext = ExternalScriptCollector(ext_cfg)
+    argv = ext.build_argv("uptime")
+    assert "-I" in argv and "eth0" in argv and "-N" in argv
+    out = ext.run_command("uptime", base_env=dict(os.environ))
+    assert out.return_code == 0
+    assert out.stdout.strip() == "ext:uptime"

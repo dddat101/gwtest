@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -39,6 +40,8 @@ def test_session_log_tee_strips_ansi_and_restores_streams(tmp_path: Path) -> Non
 
 @pytest.mark.parametrize("flag", ["-L", "--gwtest-log"])
 def test_pytest_gwtest_log_flag_tees_full_session_output(tmp_path: Path, flag: str) -> None:
+    repo_root = Path(__file__).resolve().parents[2]
+    clean_env = {k: v for k, v in os.environ.items() if not k.startswith("GWTEST_")}
     log_path = tmp_path / f"run_{flag.lstrip('-')}.log"
     proc = subprocess.run(
         [
@@ -52,6 +55,8 @@ def test_pytest_gwtest_log_flag_tees_full_session_output(tmp_path: Path, flag: s
             str(log_path),
             "-v",
         ],
+        cwd=str(repo_root),
+        env=clean_env,
         capture_output=True,
         text=True,
         check=False,

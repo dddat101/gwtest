@@ -31,6 +31,3 @@ def extract_messages(body: Mapping[str, object]) -> tuple[str, ...]:
             raise ApiSchemaError(f"Expected string items in 'msg', got {type(item).__name__}")
         lines.append(item)
     return tuple(lines)
-
-
-extract_ping_messages = extract_messages

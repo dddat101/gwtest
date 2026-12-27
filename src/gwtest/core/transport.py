@@ -14,7 +14,7 @@ from collections import deque
 from dataclasses import dataclass
 import io
 from pathlib import Path
-from typing import Any, BinaryIO, Mapping, Optional
+from typing import AbstractSet, Any, BinaryIO, Mapping, Optional
 
 import requests
 import requests.adapters
@@ -32,24 +32,32 @@ _SENSITIVE_KEYS = frozenset(
         "accesstoken",
         "access-token",
         "authorization",
+        "cookie",
+        "set-cookie",
+        "x-api-key",
         "web_key",
     }
 )
 
 
-def redact_sensitive(value: Any) -> Any:
+def redact_sensitive(
+    value: Any,
+    *,
+    extra_keys: Optional[AbstractSet[str]] = None,
+) -> Any:
     """Recursively mask credentials and session tokens before logging traces."""
+    sensitive = _SENSITIVE_KEYS if not extra_keys else (_SENSITIVE_KEYS | {k.lower() for k in extra_keys})
     if isinstance(value, Mapping):
         sanitized: dict[str, Any] = {}
         for key, item in value.items():
             key_str = str(key)
-            if key_str.lower() in _SENSITIVE_KEYS:
+            if key_str.lower() in sensitive:
                 sanitized[key_str] = "<REDACTED>"
             else:
-                sanitized[key_str] = redact_sensitive(item)
+                sanitized[key_str] = redact_sensitive(item, extra_keys=sensitive)
         return sanitized
     if isinstance(value, list):
-        return [redact_sensitive(item) for item in value]
+        return [redact_sensitive(item, extra_keys=sensitive) for item in value]
     return value
 
 
@@ -116,10 +124,12 @@ def _summarize_trace_body(
     json_body: Optional[Mapping[str, object]],
     raw_data: Optional[str | bytes],
     stream_body: Optional[StreamBody],
+    *,
+    extra_keys: Optional[AbstractSet[str]] = None,
 ) -> Any:
     """Build a bounded, redacted representation of a request body for HTTP trace logs."""
     if json_body is not None:
-        return redact_sensitive(dict(json_body))
+        return redact_sensitive(dict(json_body), extra_keys=extra_keys)
     if stream_body is not None:
         label = stream_body.description or stream_body.file_path.name
         try:
@@ -271,6 +281,8 @@ class NetnsHttpProxy:
         self._command_override = list(command_override) if command_override is not None else None
         self._lock = threading.Lock()
         self._proc: Optional[subprocess.Popen[str]] = None
+        self._stderr_lines: deque[str] = deque(maxlen=50)
+        self._stderr_thread: Optional[threading.Thread] = None
 
     def build_worker_argv(self) -> list[str]:
         if self._command_override is not None:
@@ -300,7 +312,7 @@ class NetnsHttpProxy:
         argv = self.build_worker_argv()
         env = self._build_worker_env()
         try:
-            self._proc = subprocess.Popen(
+            proc = subprocess.Popen(
                 argv,
                 env=env,
                 stdin=subprocess.PIPE,
@@ -313,7 +325,27 @@ class NetnsHttpProxy:
             raise GwTestError(
                 f"Failed to launch netns HTTP worker for '{self._netns}': {exc}"
             ) from exc
-        return self._proc
+        self._proc = proc
+        self._stderr_lines.clear()
+
+        def _drain_stderr(stream: Any, sink: deque[str]) -> None:
+            try:
+                for err_line in stream:
+                    cleaned = err_line.rstrip()
+                    if cleaned:
+                        sink.append(cleaned)
+            except (OSError, ValueError):
+                pass
+
+        if proc.stderr is not None:
+            t = threading.Thread(
+                target=_drain_stderr,
+                args=(proc.stderr, self._stderr_lines),
+                daemon=True,
+            )
+            t.start()
+            self._stderr_thread = t
+        return proc
 
     def send(
         self,
@@ -364,12 +396,9 @@ class NetnsHttpProxy:
                 ) from exc
 
             if not line:
-                stderr_out = ""
-                if proc.stderr is not None:
-                    try:
-                        stderr_out = proc.stderr.read().strip()
-                    except OSError:
-                        stderr_out = ""
+                if self._stderr_thread is not None:
+                    self._stderr_thread.join(timeout=0.5)
+                stderr_out = "\n".join(self._stderr_lines).strip()
                 self._close_locked()
                 detail = f": {stderr_out}" if stderr_out else ""
                 raise GwTestError(
@@ -487,7 +516,17 @@ class HttpTransport:
 
         url = self.build_url(path)
         effective_timeout = self._config.timeout_s if timeout_s is None else timeout_s
-        trace_req_body = _summarize_trace_body(json_body, raw_data, stream_body)
+        extra_sensitive = (
+            frozenset({self._config.token_header.lower()})
+            if self._config.token_header
+            else frozenset()
+        )
+        trace_req_body = _summarize_trace_body(
+            json_body,
+            raw_data,
+            stream_body,
+            extra_keys=extra_sensitive,
+        )
         started = time.monotonic()
 
         if self._netns_proxy is not None:
@@ -508,7 +547,7 @@ class HttpTransport:
                     HttpTraceEntry(
                         method=upper_method,
                         url=url,
-                        req_headers=redact_sensitive(req_headers),
+                        req_headers=redact_sensitive(req_headers, extra_keys=extra_sensitive),
                         req_body=trace_req_body,
                         status_code=0,
                         resp_body={"transport_error": err_msg, "netns": self._config.netns},
@@ -553,7 +592,7 @@ class HttpTransport:
                     HttpTraceEntry(
                         method=upper_method,
                         url=url,
-                        req_headers=redact_sensitive(req_headers),
+                        req_headers=redact_sensitive(req_headers, extra_keys=extra_sensitive),
                         req_body=trace_req_body,
                         status_code=0,
                         resp_body={"transport_error": str(exc)},
@@ -577,13 +616,15 @@ class HttpTransport:
                 parsed_body = None
 
         trace_resp_body: Any = (
-            redact_sensitive(parsed_body) if parsed_body is not None else resp_text[:400]
+            redact_sensitive(parsed_body, extra_keys=extra_sensitive)
+            if parsed_body is not None
+            else resp_text[:400]
         )
         self._trace.record(
             HttpTraceEntry(
                 method=upper_method,
                 url=url,
-                req_headers=redact_sensitive(req_headers),
+                req_headers=redact_sensitive(req_headers, extra_keys=extra_sensitive),
                 req_body=trace_req_body,
                 status_code=status_code,
                 resp_body=trace_resp_body,
