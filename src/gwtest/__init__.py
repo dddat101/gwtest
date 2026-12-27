@@ -41,6 +41,8 @@ from .resources import (
     PingResult,
     ResourceClient,
     ServiceResource,
+    SystemCliResource,
+    SystemConfigState,
 )
 
 __all__ = [
@@ -78,6 +80,8 @@ __all__ = [
     "SchemaValidator",
     "ServiceResource",
     "StreamBody",
+    "SystemCliResource",
+    "SystemConfigState",
     "derive_login_password",
     "load_runtime_config",
 ]

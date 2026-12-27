@@ -35,6 +35,7 @@ addopts = ["-ra", "--strict-markers"]
 markers = [
     "unit: Framework unit and contract tests (always offline).",
     "api: Gateway REST API functional and contract template tests.",
+    "cli: Gateway SSH/Serial/CLI command-adapter functional and contract template tests.",
     "gateway: Gateway authentication and system tests.",
     "service: Service diagnostics and utility tests.",
     "live: Tests intended for execution against a live gateway DUT.",

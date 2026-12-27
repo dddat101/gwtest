@@ -19,12 +19,16 @@
   3. Every HTTP 200 poll is validated against `schemas/service/diagnostics_ping_resp.json` via `PingResource.validate_response()` (`src/gwtest/resources/service/diagnostics/ping.py:134`) (requiring `"msg"` once `status == "Complete"`).
   4. When `status == "Complete"`, `extract_ip_address_used()` (`src/gwtest/resources/service/diagnostics/common.py:10`) and `extract_messages()` (`src/gwtest/resources/service/diagnostics/common.py:21`) normalize the payload into frozen `class PingResult` (`src/gwtest/resources/service/diagnostics/ping.py:47`); `status == "Requested"` sleeps until deadline or raises `ApiTimeoutError`.
 
+- `[VERIFIED]` **Template Domain 3 — Transport-Agnostic CLI/SSH System Resource (`cli.system`):**
+  1. `class SystemCliResource` (`src/gwtest/resources/cli/system.py:20`) wraps any `ConfigAdapter` (`mock-cli`, `ssh`, `serial`, or `external`), exposing `get_kernel_name()` (`src/gwtest/resources/cli/system.py:32`), `get_config()` (`src/gwtest/resources/cli/system.py:36`), `set_config()` (`src/gwtest/resources/cli/system.py:41`) (quoting arguments via `shlex.quote()`), `get_system_state()` (`src/gwtest/resources/cli/system.py:49`) returning frozen `class SystemConfigState` (`src/gwtest/resources/cli/system.py:11`), and `run_raw()` (`src/gwtest/resources/cli/system.py:28`).
+
 ## 2. Data Structures & Ownership
 
 - `class ResourceClient` (`src/gwtest/resources/base.py:18`): stateless base holding borrowed references to `HttpTransport`, `EndpointRegistry`, `AuthStrategy`, and `SchemaValidator`.
 - `class GatewayResource` (`src/gwtest/resources/gateway/__init__.py:13`) & `class AuthResource` (`src/gwtest/resources/gateway/auth.py:12`).
 - `class ServiceResource` (`src/gwtest/resources/service/__init__.py:21`), `class DiagnosticsResource` (`src/gwtest/resources/service/diagnostics/__init__.py:11`), `class PingResource` (`src/gwtest/resources/service/diagnostics/ping.py:93`).
 - `class PingRequest` (`src/gwtest/resources/service/diagnostics/ping.py:24`) & `class PingResult` (`src/gwtest/resources/service/diagnostics/ping.py:47`): frozen dataclasses.
+- `class SystemConfigState` (`src/gwtest/resources/cli/system.py:12`) & `class SystemCliResource` (`src/gwtest/resources/cli/system.py:19`): typed CLI/SSH template resource wrapping `ConfigAdapter`.
 
 ## 3. Key Symbol Coordinates
 
@@ -33,8 +37,9 @@
 - `class ServiceResource` (`src/gwtest/resources/service/__init__.py:21`), `diagnostics_ping_stop()` (`src/gwtest/resources/service/__init__.py:34`), `run_ping_until_complete()` (`src/gwtest/resources/service/__init__.py:37`)
 - `class DiagnosticsResource` (`src/gwtest/resources/service/diagnostics/__init__.py:11`), `extract_ip_address_used()` (`src/gwtest/resources/service/diagnostics/common.py:10`), `extract_messages()` (`src/gwtest/resources/service/diagnostics/common.py:21`)
 - `class PingRequest` (`src/gwtest/resources/service/diagnostics/ping.py:24`), `to_payload()` (`src/gwtest/resources/service/diagnostics/ping.py:33`), `class PingResult` (`src/gwtest/resources/service/diagnostics/ping.py:47`), `compute_ping_poll_timeout()` (`src/gwtest/resources/service/diagnostics/ping.py:60`), `class PingResource` (`src/gwtest/resources/service/diagnostics/ping.py:93`), `execute()` (`src/gwtest/resources/service/diagnostics/ping.py:96`), `stop()` (`src/gwtest/resources/service/diagnostics/ping.py:118`), `validate_response()` (`src/gwtest/resources/service/diagnostics/ping.py:134`), `run_until_complete()` (`src/gwtest/resources/service/diagnostics/ping.py:146`)
+- `class SystemConfigState` (`src/gwtest/resources/cli/system.py:12`), `class SystemCliResource` (`src/gwtest/resources/cli/system.py:19`), `run_raw()` (`src/gwtest/resources/cli/system.py:28`), `get_kernel_name()` (`src/gwtest/resources/cli/system.py:32`), `get_config()` (`src/gwtest/resources/cli/system.py:36`), `set_config()` (`src/gwtest/resources/cli/system.py:41`), `get_system_state()` (`src/gwtest/resources/cli/system.py:49`)
 
 ## 4. Runtime Verification & Untested Paths
 
-- **Verified Evidence (git `63255f9`):** Verified end-to-end against `MockGatewayServer` in `tests/api/gateway/test_auth.py`, `tests/api/service/test_diagnostics_ping.py`, and `tests/unit/test_core.py` (`74 passed`).
+- **Verified Evidence:** Verified end-to-end against `MockGatewayServer`, `MockCliExecutor`, and real POSIX `sh` via `SshDutCollector` in `tests/api/`, `tests/cli/test_system_cli.py`, `tests/unit/test_core.py`, and `tests/unit/test_adapters.py` (`85 passed`).
 - **Static / Hardware-Only Paths (`[STATIC]`):** Live gateway firmware behavior under real WAN packet loss or real DNS latency depends on target hardware and profile settings (`config/profiles/dut.yaml.example`).

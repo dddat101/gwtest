@@ -12,8 +12,10 @@ from gwtest import (
     ConfigAdapter,
     DebugConfig,
     GwTestError,
+    SystemCliResource,
 )
 from gwtest.debug import ExternalScriptCollector, SerialDutCollector, SshDutCollector
+from gwtest.mock import MockCliExecutor
 
 pytestmark = pytest.mark.unit
 
@@ -181,3 +183,53 @@ def test_non_http_config_adapter_pass_and_fail_triage(config_adapter):
     adapter_log = next(v for k, v in by_name.items() if "non_http_config_adapter" in k)
     assert "simulated non-HTTP adapter test failure" in adapter_log
     assert "EXTERNAL_COLLECTOR_OK:" in adapter_log
+
+
+def test_mock_cli_executor_edge_cases_and_system_cli_parse_errors() -> None:
+    mock_cli = MockCliExecutor(initial_config={"hostname": "custom-gw"})
+    assert mock_cli.snapshot_config()["hostname"] == "custom-gw"
+    assert mock_cli.run_command("   ").return_code == 2
+    assert mock_cli.run_command("echo 'unclosed").return_code == 2
+    assert mock_cli.run_command("uname -z").return_code == 2
+    assert mock_cli.run_command("gwcli").return_code == 2
+    assert mock_cli.run_command("gwcli bogus").return_code == 2
+    assert mock_cli.run_command("echo hello world").stdout == "hello world\n"
+    assert "up 1 day" in mock_cli.run_command("uptime").stdout
+    assert len(mock_cli.history) >= 7
+
+    with pytest.raises(ValueError, match="non-empty"):
+        mock_cli.register_command("   ", lambda _args: CommandOutput(0, "", ""))
+
+    bad_adapter = CommandConfigAdapter(
+        "fake-cli",
+        _FakeExecutor(CommandOutput(0, "hostname=only-one-key\n", "")),
+    )
+    with pytest.raises(GwTestError, match="missing required keys"):
+        SystemCliResource(bad_adapter).get_system_state()
+
+
+def test_ssh_collector_posix_sh_pipeline_end_to_end_via_command_config_adapter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Prove real SshDutCollector shell-breakout + exit-code extraction on POSIX sh."""
+    cfg = DebugConfig(
+        enabled=True,
+        transport="ssh",
+        host="127.0.0.1",
+        user="root",
+        netns=None,
+        timeout_s=5.0,
+    )
+    collector = SshDutCollector(cfg)
+    monkeypatch.setattr(collector, "build_argv", lambda remote_cmd=None: ["sh"])
+
+    adapter = CommandConfigAdapter("ssh", collector)
+    cli = SystemCliResource(adapter)
+    assert cli.get_kernel_name() == "Linux"
+
+    # Non-zero exit status from a real POSIX shell propagates via __gwtest_rc marker extraction.
+    out = adapter.run("echo failing-step; (exit 42)")
+    assert out.return_code == 42
+    assert out.stdout == "failing-step"
+    with pytest.raises(GwTestError, match="rc=42"):
+        adapter.check_run("(exit 42)")

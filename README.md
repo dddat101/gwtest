@@ -19,10 +19,11 @@ pip install -e ".[dev]"
 pytest -v
 ```
 
-Run only template API suites against the built-in mock server:
+Run only template API or CLI suites against the built-in offline mocks:
 
 ```bash
-pytest tests/api/ -v
+pytest -m api -v
+pytest -m cli -v
 ```
 
 Run live against a gateway DUT using a local profile:
@@ -55,10 +56,11 @@ gwtest/
 │   ├── capture/                # Per-testcase PCAP capture, manifest, and editcap packaging
 │   ├── core/                   # Config, EndpointRegistry, Auth, HttpTransport, NetnsHttpProxy, Validator
 │   ├── debug/                  # Failure triage manager + SSH, Serial, External, and /proc collectors
-│   ├── mock/                   # Registry-driven mock server and template domain handlers
-│   └── resources/              # Template resource clients (gateway/auth, service/diagnostics/ping)
+│   ├── mock/                   # Registry-driven mock HTTP server, mock CLI executor, and handlers
+│   └── resources/              # Template resource clients (gateway/auth, service/diagnostics/ping, cli/system)
 └── tests/
-    ├── api/                    # Template API test suites (auth, diagnostics/ping)
+    ├── api/                    # Template REST API test suites (auth, diagnostics/ping)
+    ├── cli/                    # Template SSH/Serial/CLI test suite (system CLI + hybrid REST/CLI)
     └── unit/                   # Offline framework unit tests
 ```
 
@@ -71,13 +73,16 @@ gwtest/
 
 ## Direct SSH / Serial / External Configuration Testing
 
-Tests can request the `config_adapter` fixture (or instantiate `CommandConfigAdapter.from_debug_config(runtime_config.debug)`) to run commands over SSH, Serial, or an external script (`--debug-collector`) with exit-code verification:
+Tests can request `config_adapter` or `system_cli` to run gateway inspection and configuration checks across offline mocks (`MockCliExecutor`) or live transports (`--dut-transport ssh|serial|external`) with exit-code verification:
 
 ```python
-def test_dut_hostname_over_ssh(config_adapter):
-    output = config_adapter.check_run("uname -s")
-    assert "Linux" in output
+def test_dut_hostname_over_cli(system_cli):
+    assert system_cli.get_kernel_name() == "Linux"
+    system_cli.set_config("hostname", "edge-gw-01")
+    assert system_cli.get_config("hostname") == "edge-gw-01"
 ```
+
+See `tests/cli/test_system_cli.py` for a complete template covering read/write/restore config flows, negative validation, custom mock command registration (`mock_cli_executor.register_command(...)`), and hybrid REST + CLI tests.
 
 ## Configuration Precedence
 

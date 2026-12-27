@@ -15,6 +15,7 @@ from gwtest import (
     HttpTraceRecorder,
     PingTargetsConfig,
     RuntimeConfig,
+    SystemCliResource,
     load_runtime_config,
 )
 from gwtest.capture import (
@@ -24,7 +25,7 @@ from gwtest.capture import (
 )
 from gwtest.core.logging_utils import SessionLogTee
 from gwtest.debug import DutProcessProbe, FailureTriageManager
-from gwtest.mock import MockGatewayServer
+from gwtest.mock import MockCliExecutor, MockGatewayServer
 
 _GWTEST_LOG_KEY: pytest.StashKey[tuple[SessionLogTee, Any, Any]] = pytest.StashKey()
 
@@ -360,23 +361,45 @@ def triage_manager(runtime_config: RuntimeConfig) -> FailureTriageManager:
 
 
 @pytest.fixture(scope="session")
+def mock_cli_executor(runtime_config: RuntimeConfig) -> Optional[MockCliExecutor]:
+    """Expose stateful in-memory MockCliExecutor when running offline in mock mode."""
+    if runtime_config.is_live() or runtime_config.debug.external_collector is not None:
+        return None
+    return MockCliExecutor()
+
+
+@pytest.fixture(scope="session")
 def config_adapter(
     runtime_config: RuntimeConfig,
     triage_manager: FailureTriageManager,
+    mock_cli_executor: Optional[MockCliExecutor],
 ) -> CommandConfigAdapter:
-    """Session-scoped SSH/Serial/External CommandConfigAdapter for direct DUT commands."""
+    """Session-scoped CommandConfigAdapter (mock CLI offline; SSH/Serial/External live)."""
     has_external = runtime_config.debug.external_collector is not None
-    if not runtime_config.is_live() and not has_external:
-        pytest.skip(
-            "config_adapter requires live mode (--profile dut.local / --dut-url) "
-            "or an explicit --debug-collector script."
-        )
+    if mock_cli_executor is not None and not runtime_config.is_live() and not has_external:
+        return CommandConfigAdapter("mock-cli", mock_cli_executor)
     adapter_name = (
         "external"
         if runtime_config.debug.transport == "external" or has_external
         else runtime_config.debug.transport
     )
     return CommandConfigAdapter(adapter_name, triage_manager.resolve_collector())
+
+
+@pytest.fixture()
+def system_cli(
+    config_adapter: CommandConfigAdapter,
+    mock_cli_executor: Optional[MockCliExecutor],
+) -> Iterator[SystemCliResource]:
+    """Provide a typed SystemCliResource with guaranteed state reset on mock teardown."""
+    if mock_cli_executor is not None:
+        mock_cli_executor.reset()
+    resource = SystemCliResource(config_adapter)
+    try:
+        yield resource
+    finally:
+        if mock_cli_executor is not None:
+            mock_cli_executor.reset()
 
 
 @pytest.fixture(scope="session")

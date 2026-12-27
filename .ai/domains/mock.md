@@ -23,11 +23,16 @@
   2. Under `self._lock`, first call with `class _MockPingParams` (`src/gwtest/mock/service/diagnostics/ping.py:16`) validates targets via `is_valid_diag_target()` (`src/gwtest/mock/service/diagnostics/common.py:35`), builds `class _MockPingJob` (`src/gwtest/mock/service/diagnostics/ping.py:25`) in `_build_job()` (`src/gwtest/mock/service/diagnostics/ping.py:53`), and returns `{"status": "Requested", ...}`.
   3. Subsequent polls with matching parameters return `"Requested"` while `time.monotonic() < job.finish_at`, then transition to `"Complete"` (simulating reachable replies, `100% packet loss` for `targets.ipv4_unreachable`, and `Error_CannotResolveHostName` for `.invalid` targets). `handle_diagnostics_ping_stop()` (`src/gwtest/mock/service/diagnostics/ping.py:222`) clears `_current_job`.
 
+- `[VERIFIED]` **Offline Stateful Mock CLI Executor (`MockCliExecutor`):**
+  1. `class MockCliExecutor` (`src/gwtest/mock/cli.py:22`) implements `CommandExecutor` (`run_command()` (`src/gwtest/mock/cli.py:131`)) under `self._lock`, simulating `uname`, `uptime`, `echo`, and a stateful `gwcli <show|get|set|reset>` management CLI with input validation (IPv4, hostname, boolean `ntp_enabled`) and non-zero exit codes (`2`, `22`, `127`).
+  2. Callers can register/unregister custom CLI commands at runtime via `register_command()` (`src/gwtest/mock/cli.py:39`) / `unregister_command()` (`src/gwtest/mock/cli.py:44`), inspect recorded invocations via `history()` (`src/gwtest/mock/cli.py:61`), and isolate tests via `reset()` (`src/gwtest/mock/cli.py:49`).
+
 ## 2. Concurrency & State Ownership
 
 - `class MockGatewayServer` (`src/gwtest/mock/server.py:22`): owns `ThreadingHTTPServer`, `class GatewayMockDomain` (`src/gwtest/mock/gateway/__init__.py:10`), and `class ServiceMockDomain` (`src/gwtest/mock/service/__init__.py:12`).
 - `class AuthMockHandler` (`src/gwtest/mock/gateway/auth.py:13`): `self._lock` protects `_current_web_key` and `_active_tokens`.
 - `class PingMockHandler` (`src/gwtest/mock/service/diagnostics/ping.py:38`): `self._lock` protects `_current_job`, `started_pings`, and `stop_calls`.
+- `class MockCliExecutor` (`src/gwtest/mock/cli.py:22`): `self._lock` protects `_config`, `_history`, and `_custom_handlers`.
 
 ## 3. Key Symbol Coordinates
 
@@ -35,8 +40,9 @@
 - `class GatewayMockDomain` (`src/gwtest/mock/gateway/__init__.py:10`), `class AuthMockHandler` (`src/gwtest/mock/gateway/auth.py:13`), `validate_token()` (`src/gwtest/mock/gateway/auth.py:32`), `handle_login_auth()` (`src/gwtest/mock/gateway/auth.py:42`), `handle_login()` (`src/gwtest/mock/gateway/auth.py:53`), `handle_logout()` (`src/gwtest/mock/gateway/auth.py:97`)
 - `class ServiceMockDomain` (`src/gwtest/mock/service/__init__.py:12`), `is_valid_ipv4()` (`src/gwtest/mock/service/diagnostics/common.py:11`), `is_valid_ipv6()` (`src/gwtest/mock/service/diagnostics/common.py:19`), `is_valid_domain()` (`src/gwtest/mock/service/diagnostics/common.py:29`), `is_valid_diag_target()` (`src/gwtest/mock/service/diagnostics/common.py:35`), `error_400()` (`src/gwtest/mock/service/diagnostics/common.py:41`)
 - `class PingMockHandler` (`src/gwtest/mock/service/diagnostics/ping.py:38`), `_build_job()` (`src/gwtest/mock/service/diagnostics/ping.py:53`), `handle_diagnostics_ping()` (`src/gwtest/mock/service/diagnostics/ping.py:122`), `handle_diagnostics_ping_stop()` (`src/gwtest/mock/service/diagnostics/ping.py:222`)
+- `class MockCliExecutor` (`src/gwtest/mock/cli.py:22`), `register_command()` (`src/gwtest/mock/cli.py:37`), `unregister_command()` (`src/gwtest/mock/cli.py:44`), `reset()` (`src/gwtest/mock/cli.py:49`), `snapshot_config()` (`src/gwtest/mock/cli.py:55`), `run_command()` (`src/gwtest/mock/cli.py:131`)
 
 ## 4. Runtime Verification & Untested Paths
 
-- **Verified Evidence (git `63255f9`):** All 13 template API tests (`tests/api/gateway/test_auth.py`, `tests/api/service/test_diagnostics_ping.py`) plus unit tests (`test_core.py` including dynamic `PATCH` handler registration and timeout tests) run against `MockGatewayServer` (`74 passed in 7.72s`).
+- **Verified Evidence:** All 13 template API tests (`tests/api/`), 9 template CLI/hybrid tests (`tests/cli/test_system_cli.py`), and unit tests (`test_core.py`, `test_adapters.py`) run against `MockGatewayServer` and `MockCliExecutor` (`85 passed`).
 - **Untested Paths:** None (100% pure-Python in-process offline mock component).

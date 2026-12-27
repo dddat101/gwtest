@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from .base import ResourceClient
+from .cli import SystemCliResource, SystemConfigState
 from .gateway import AuthResource, GatewayResource
 from .service import (
     DiagnosticsResource,
@@ -24,6 +25,8 @@ __all__ = [
     "PingResult",
     "ResourceClient",
     "ServiceResource",
+    "SystemCliResource",
+    "SystemConfigState",
     "compute_ping_poll_timeout",
     "extract_ip_address_used",
     "extract_messages",
